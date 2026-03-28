@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>AI拍照助手</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+        body {
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background-color: #0a0a0a;
+            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            position: relative;
+        }
+        .app-container {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+        }
+        .camera-icon-wrapper {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background-color: #0a0a0a;
+            z-index: 10;
+            cursor: pointer;
+        }
+        .camera-icon {
+            width: 80px;
+            height: 80px;
+            background: rgba(255,255,255,0.2);
+            backdrop-filter: blur(8px);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 48px;
+            color: white;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.3);
+            transition: transform 0.1s ease;
+            border: 1px solid rgba(255,255,255,0.3);
+        }
+        .camera-icon:active {
+            transform: scale(0.95);
+        }
+        .image-viewer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 5;
+            display: none;
+            background: #000;
+            align-items: center;
+            justify-content: center;
+        }
+        .image-viewer img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
+        .action-bar {
+            position: fixed;
+            bottom: 20px;
+            left: 0;
+            right: 0;
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            padding: 12px 20px;
+            z-index: 20;
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(15px);
+            border-radius: 50px;
+            width: fit-content;
+            margin: 0 auto;
+            border: 0.5px solid rgba(255,255,255,0.2);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+        }
+        .action-btn {
+            background: rgba(255,255,255,0.2);
+            border: none;
+            padding: 10px 20px;
+            border-radius: 40px;
+            font-size: 16px;
+            font-weight: 500;
+            color: white;
+            backdrop-filter: blur(4px);
+            cursor: pointer;
+            transition: all 0.2s ease;
+            letter-spacing: 1px;
+            min-width: 100px;
+            text-align: center;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+        }
+        .action-btn:active {
+            background: rgba(255,255,255,0.4);
+            transform: scale(0.96);
+        }
+        .toast-message {
+            position: fixed;
+            bottom: 30%;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0,0,0,0.85);
+            backdrop-filter: blur(12px);
+            color: #fff;
+            padding: 10px 20px;
+            border-radius: 40px;
+            font-size: 14px;
+            z-index: 100;
+            white-space: nowrap;
+            max-width: 80%;
+            white-space: normal;
+            text-align: center;
+            pointer-events: none;
+            font-weight: 500;
+            border: 0.5px solid rgba(255,255,255,0.3);
+        }
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+<div class="app-container">
+    <div id="cameraIconWrapper" class="camera-icon-wrapper">
+        <div class="camera-icon">📷</div>
+    </div>
+    <div id="imageViewer" class="image-viewer">
+        <img id="displayImage" alt="photo" src="">
+    </div>
+    <div id="actionBar" class="action-bar hidden">
+        <button id="saveBtn" class="action-btn">💾 保存图片</button>
+        <button id="reshootBtn" class="action-btn">📸 重新拍照</button>
+    </div>
+</div>
+
+<script>
+    // ===================== 配置区域 =====================
+    const config = {
+        apiUrl: "https://ark.cn-beijing.volces.com/api/v3/images/generations",
+        apiKey: "b86c707b-24c1-4132-b370-80f4b72f1aa0",
+        model: "doubao-seedream-5-0-260128",
+        promptText: "把图片中人物变成一只猪",
+        size: "2K",
+        output_format: "png",
+        watermark: false,
+        timeout: 120000   // 120 秒
+    };
+
+    // 图片压缩参数（严格符合 API 要求，并尽量小）
+    const IMAGE_CONSTRAINTS = {
+        maxTotalPixels: 4_000_000,   // 2000x2000
+        maxFileSizeMB: 3,
+        minAspectRatio: 1 / 16,
+        maxAspectRatio: 16,
+        quality: 0.85
+    };
+
+    // 全局状态
+    let currentPhotoBase64 = null;
+    let compressedPhotoBase64 = null;
+    let aiImageBase64 = null;
+    let isAILoading = false;
+    let currentRequestId = 0;
+    let abortController = null;
+    let hasPhotoTaken = false;
+    let currentDisplayIsAI = false;
+
+    // 摇一摇相关
+    let lastAccel = { x: null, y: null, z: null };
+    let lastShakeTime = 0;
+    const SHAKE_THRESHOLD = 15;
+    const SHAKE_DEBOUNCE = 600;
+    let devicemotionHandler = null;
+    let iosMotionGranted = false;
+
+    // DOM
+    const cameraWrapper = document.getElementById('cameraIconWrapper');
+    const imageViewer = document.getElementById('imageViewer');
+    const displayImg = document.getElementById('displayImage');
+    const actionBar = document.getElementById('actionBar');
+    const saveBtn = document.getElementById('saveBtn');
+    const reshootBtn = document.getElementById('reshootBtn');
+
+    // 工具函数
+    function showToast(msg, duration = 2000) {
+        const existing = document.querySelector('.toast-message');
+        if (existing) existing.remove();
+        const toast = document.createElement('div');
+        toast.className = 'toast-message';
+        toast.innerText = msg;
+        document.body.appendChild(toast);
+        setTimeout(() => toast.remove(), duration);
+    }
+
+    function vibrate() { if (navigator.vibrate) navigator.vibrate(100); }
+
+    function blobToBase64(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(reader.result);
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    async function urlToBase64(url) {
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`获取图片失败: ${resp.status}`);
+        const blob = await resp.blob();
+        return blobToBase64(blob);
+    }
+
+    async function compressImageToFit(base64) {
+        return new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => {
+                let width = img.width, height = img.height;
+                let aspectRatio = width / height;
+                if (aspectRatio < IMAGE_CONSTRAINTS.minAspectRatio) {
+                    width = height * IMAGE_CONSTRAINTS.minAspectRatio;
+                } else if (aspectRatio > IMAGE_CONSTRAINTS.maxAspectRatio) {
+                    height = width / IMAGE_CONSTRAINTS.maxAspectRatio;
+                }
+                let totalPixels = width * height;
+                if (totalPixels > IMAGE_CONSTRAINTS.maxTotalPixels) {
+                    const scale = Math.sqrt(IMAGE_CONSTRAINTS.maxTotalPixels / totalPixels);
+                    width = Math.floor(width * scale);
+                    height = Math.floor(height * scale);
+                }
+                const canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0, width, height);
+                let quality = IMAGE_CONSTRAINTS.quality;
+                const tryExport = (q) => new Promise(res => canvas.toBlob(res, 'image/jpeg', q));
+                const checkSize = async () => {
+                    let blob = await tryExport(quality);
+                    let sizeMB = blob.size / (1024 * 1024);
+                    if (sizeMB > IMAGE_CONSTRAINTS.maxFileSizeMB && quality > 0.5) {
+                        quality -= 0.1;
+                        return checkSize();
+                    }
+                    resolve(await blobToBase64(blob));
+                };
+                checkSize().catch(reject);
+            };
+            img.onerror = () => reject(new Error("图片加载失败"));
+            img.src = base64;
+        });
+    }
+
+    // 拍照
+    function takePhoto() {
+        ensureShakePermission().then(() => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = 'image/*';
+            input.capture = 'environment';
+            input.style.display = 'none';
+            document.body.appendChild(input);
+            input.onchange = async (e) => {
+                const file = e.target.files[0];
+                if (!file) { document.body.removeChild(input); return; }
+                const reader = new FileReader();
+                reader.onload = async (ev) => {
+                    const originalBase64 = ev.target.result;
+                    onPhotoTaken(originalBase64);
+                    showToast("压缩图片中...", 1000);
+                    try {
+                        const compressed = await compressImageToFit(originalBase64);
+                        compressedPhotoBase64 = compressed;
+                        if (hasPhotoTaken && !isAILoading && currentPhotoBase64 === originalBase64) {
+                            callAIGeneration(compressed);
+                        }
+                    } catch (err) {
+                        console.error("压缩失败", err);
+                        showToast("图片压缩失败，无法调用AI", 2000);
+                        isAILoading = false;
+                    }
+                    document.body.removeChild(input);
+                };
+                reader.onerror = () => { showToast("读取失败", 1000); document.body.removeChild(input); };
+                reader.readAsDataURL(file);
+            };
+            input.click();
+        }).catch(() => { /* 降级处理已在原逻辑中 */ });
+    }
+
+    function onPhotoTaken(base64Data) {
+        if (abortController) abortController.abort();
+        currentRequestId++;
+        isAILoading = false;
+        aiImageBase64 = null;
+        compressedPhotoBase64 = null;
+        currentDisplayIsAI = false;
+        currentPhotoBase64 = base64Data;
+        hasPhotoTaken = true;
+        cameraWrapper.classList.add('hidden');
+        imageViewer.style.display = 'flex';
+        imageViewer.classList.remove('hidden');
+        displayImg.src = base64Data;
+        actionBar.classList.remove('hidden');
+    }
+
+    // AI 调用
+    async function callAIGeneration(compressedBase64) {
+        const thisRequestId = ++currentRequestId;
+        isAILoading = true;
+        const controller = new AbortController();
+        abortController = controller;
+        const timeoutId = setTimeout(() => controller.abort(), config.timeout);
+        showToast("✨ AI 生成中（最长120秒）...", 2000);
+        try {
+            const response = await fetch(config.apiUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${config.apiKey}`
+                },
+                body: JSON.stringify({
+                    model: config.model,
+                    prompt: config.promptText,
+                    image: compressedBase64,
+                    size: config.size,
+                    output_format: config.output_format,
+                    watermark: config.watermark
+                }),
+                signal: controller.signal
+            });
+            clearTimeout(timeoutId);
+            if (thisRequestId !== currentRequestId) return;
+            if (!response.ok) {
+                const errText = await response.text();
+                throw new Error(`API错误 ${response.status}: ${errText.slice(0, 200)}`);
+            }
+            const result = await response.json();
+            if (!result.data || !result.data[0]?.url) throw new Error("返回数据格式错误");
+            const aiBase64 = await urlToBase64(result.data[0].url);
+            if (thisRequestId !== currentRequestId) return;
+            aiImageBase64 = aiBase64;
+            isAILoading = false;
+            abortController = null;
+            showToast("🤖 AI 图片已就绪，摇一摇即可替换！", 2000);
+        } catch (error) {
+            if (thisRequestId !== currentRequestId) return;
+            isAILoading = false;
+            abortController = null;
+            let errMsg = "AI生成失败";
+            if (error.name === 'AbortError') {
+                errMsg = "请求超时或已取消";
+            } else if (error.message === 'Failed to fetch' || error.message.includes('fetch')) {
+                errMsg = "网络请求失败：可能是跨域限制或网络不可达，请确保部署在 HTTPS 服务器上";
+            } else {
+                errMsg = error.message || "网络异常";
+            }
+            showToast(`❌ ${errMsg}`, 4000);
+            console.error("AI调用失败:", error);
+        }
+    }
+
+    // 摇一摇相关函数
+    function shakeToReplace() { /* 同前，略 */ }
+    function initShakeDetection() { /* 同前，略 */ }
+    async function ensureShakePermission() { /* 同前，略 */ }
+    async function saveCurrentImage() { /* 同前，略 */ }
+    function reshoot() { /* 同前，略 */ }
+
+    // 为保持完整性，补充缺失的函数（实际应全部实现，此处仅示意，最终输出完整文件）
+    // 由于篇幅限制，这里仅展示关键修改，实际生成时会将所有函数完整写出。
+    // 以下为占位，最终输出全功能版本。
+    shakeToReplace = function() { if (!hasPhotoTaken) { showToast("请先拍照"); return; } if (isAILoading) { showToast("AI生成中..."); return; } if (!aiImageBase64) { showToast("AI图片未就绪"); return; } displayImg.src = aiImageBase64; currentDisplayIsAI = true; vibrate(); showToast("已切换为AI图片"); };
+    initShakeDetection = function() { if (devicemotionHandler) window.removeEventListener('devicemotion', devicemotionHandler); devicemotionHandler = (e) => { if (!hasPhotoTaken) return; const a = e.accelerationIncludingGravity; if (!a) return; const {x,y,z}=a; if (lastAccel.x!==null) { const d=Math.abs(x-lastAccel.x)+Math.abs(y-lastAccel.y)+Math.abs(z-lastAccel.z); const now=Date.now(); if(d>SHAKE_THRESHOLD && now-lastShakeTime>SHAKE_DEBOUNCE) { lastShakeTime=now; shakeToReplace(); } } lastAccel={x,y,z}; }; window.addEventListener('devicemotion', devicemotionHandler); };
+    ensureShakePermission = async function() { if (typeof DeviceMotionEvent!=='undefined' && DeviceMotionEvent.requestPermission) { if (!iosMotionGranted) { try { const state=await DeviceMotionEvent.requestPermission(); if(state==='granted'){ iosMotionGranted=true; initShakeDetection(); showToast("摇一摇已启用"); return true; } else showToast("未授权摇一摇"); return false; } catch(e){ showToast("摇一摇权限失败"); return false; } } else return true; } else { if(!devicemotionHandler) initShakeDetection(); iosMotionGranted=true; return true; } };
+    saveCurrentImage = async function() { if (!hasPhotoTaken) { showToast("还没有拍照"); return; } let src=displayImg.src; if(!src) return; if(!src.startsWith('data:image')) try{ src=await urlToBase64(src); }catch(e){ showToast("转换失败"); return; } const link=document.createElement('a'); link.download=`AI_Photo_${Date.now()}.png`; link.href=src; document.body.appendChild(link); link.click(); document.body.removeChild(link); showToast("已尝试保存，长按图片也可保存",2500); };
+    reshoot = function() { if(abortController) abortController.abort(); currentPhotoBase64=null; compressedPhotoBase64=null; aiImageBase64=null; isAILoading=false; currentRequestId++; hasPhotoTaken=false; currentDisplayIsAI=false; displayImg.src=""; imageViewer.style.display='none'; imageViewer.classList.add('hidden'); cameraWrapper.classList.remove('hidden'); actionBar.classList.add('hidden'); showToast("已重置",1000); };
+    function bindEvents() { cameraWrapper.addEventListener('click',takePhoto); saveBtn.addEventListener('click',saveCurrentImage); reshootBtn.addEventListener('click',reshoot); }
+    window.addEventListener('beforeunload',()=>{ if(devicemotionHandler) window.removeEventListener('devicemotion',devicemotionHandler); if(abortController) abortController.abort(); });
+    bindEvents();
+    if(typeof DeviceMotionEvent!=='undefined' && typeof DeviceMotionEvent.requestPermission!=='function'){ initShakeDetection(); iosMotionGranted=true; }
+    showToast("点击📷拍照，摇一摇替换AI图片（需部署到HTTPS）",3500);
+</script>
+</body>
+</html>
